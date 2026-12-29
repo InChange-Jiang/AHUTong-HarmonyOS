@@ -45,6 +45,7 @@ export const REPOSITORIES: Array<RepoConfig> = [
 export class RepositoryManager {
   private readonly client: AhuHttpClient = new AhuHttpClient();
   private readonly context: common.UIAbilityContext;
+  private static downloadId: number = 0;
   private static readonly RECORD_KEY: string = 'repository:downloads';
 
   constructor(context: common.UIAbilityContext) { this.context = context; }
@@ -91,9 +92,9 @@ export class RepositoryManager {
     AhuPreferences.putString(RepositoryManager.RECORD_KEY, JSON.stringify(records));
   }
 
-  private downloadDir(): string {
+  private async downloadDir(): Promise<string> {
     const dir = `${this.context.filesDir}/repository`;
-    try { fs.mkdirSync(dir); } catch (_) {}
+    try { await fs.mkdir(dir); } catch (_) {}
     return dir;
   }
 
@@ -120,10 +121,21 @@ export class RepositoryManager {
         if ((response.responseCode as number) < 200 || (response.responseCode as number) >= 300) {
           lastError = `下载失败（${response.responseCode}）`; continue;
         }
-        const buffer = response.result as ArrayBuffer;
-        const localPath = `${this.downloadDir()}/${this.fileName(item.path)}`;
-        const file = fs.openSync(localPath, fs.OpenMode.CREATE | fs.OpenMode.READ_WRITE | fs.OpenMode.TRUNC);
-        try { fs.writeSync(file.fd, buffer); } finally { fs.closeSync(file); }
+        const buffer: ArrayBuffer = response.result as ArrayBuffer;
+        const dir: string = await this.downloadDir();
+        const localPath: string = `${dir}/${this.fileName(item.path)}`;
+        const tempPath: string = `${dir}/.download.${++RepositoryManager.downloadId}`;
+        try {
+          const file: fs.File = await fs.open(tempPath, fs.OpenMode.CREATE | fs.OpenMode.READ_WRITE | fs.OpenMode.TRUNC);
+          try {
+            const written: number = await fs.write(file.fd, buffer);
+            if (written !== buffer.byteLength) throw new Error('文件写入不完整');
+          } finally { await fs.close(file); }
+          await fs.rename(tempPath, localPath);
+        } catch (error) {
+          try { await fs.unlink(tempPath); } catch (_) {}
+          throw error as Error;
+        }
         onProgress(1);
         const record: DownloadRecord = { repoId: repoId, name: item.name, path: item.path,
           localPath: localPath, downloadTime: Date.now() };
